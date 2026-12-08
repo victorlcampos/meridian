@@ -369,6 +369,11 @@ impl Drop for Mouse {
 fn run(terminal: &mut DefaultTerminal, app: &mut App, store: &mut Option<Store>) -> io::Result<()> {
     let mut mouse = Mouse::default();
     loop {
+        // Pull external changes before ticking so copies running side by side
+        // see reminders and alarms another copy already handled.
+        if let Some(store) = store.as_mut() {
+            app.unsaved = store.sync(app).is_err();
+        }
         let now = Utc::now();
         app.tick(now);
         // Saved on every change, not on exit, so a power cut loses nothing.

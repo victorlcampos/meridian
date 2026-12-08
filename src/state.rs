@@ -49,6 +49,10 @@ pub struct State {
     pub active: usize,
     pub cities: Vec<SavedCity>,
     pub alarms: Vec<SavedAlarm>,
+    /// Alarms and reminders currently ringing, shared across copies so every
+    /// screen flashes together and dismissing on one silences the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ringing: Vec<SavedAlarm>,
     /// The message sent with `meridian page`, until it is dismissed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
@@ -74,6 +78,7 @@ impl Default for State {
             active: 0,
             cities: Vec::new(),
             alarms: Vec::new(),
+            ringing: Vec::new(),
             page: None,
         }
     }
@@ -467,6 +472,76 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn ringing_alarms_flash_and_dismiss_across_copies() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+        let path = scratch("ringing");
+        let (mut left, mut left_store) = open(&path);
+        let (mut right, mut right_store) = open(&path);
+        left.add_alarm(When::In(Duration::minutes(1)), "Jantar".into(), now());
+        left_store.sync(&mut left).unwrap();
+        right_store.sync(&mut right).unwrap();
+        assert!(
+            json(&path).get("ringing").is_none(),
+            "idle state omits ringing"
+        );
+
+        let due = now() + Duration::minutes(1);
+        left.tick(due);
+        assert_eq!(left.ringing.len(), 1);
+        assert!(left.take_bell());
+        left_store.sync(&mut left).unwrap();
+
+        right_store.sync(&mut right).unwrap();
+        assert_eq!(
+            right.ringing.len(),
+            1,
+            "the other copy flashes the same alarm"
+        );
+        assert_eq!(right.ringing[0].label, "Jantar");
+        assert!(right.take_bell(), "and rings its bell once");
+        right_store.sync(&mut right).unwrap();
+        assert!(!right.take_bell());
+
+        // Dismissing on one copy silences every other copy too.
+        right.on_key(KeyEvent::from(KeyCode::Char(' ')), due);
+        assert!(right.ringing.is_empty());
+        right_store.sync(&mut right).unwrap();
+        left_store.sync(&mut left).unwrap();
+        assert!(left.ringing.is_empty());
+        assert!(json(&path).get("ringing").is_none());
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn snoozing_a_ringing_alarm_syncs_to_other_copies() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+        let path = scratch("snooze");
+        let (mut left, mut left_store) = open(&path);
+        let (mut right, mut right_store) = open(&path);
+        left.add_alarm(When::In(Duration::minutes(1)), "Call".into(), now());
+        left_store.sync(&mut left).unwrap();
+        right_store.sync(&mut right).unwrap();
+
+        let due = now() + Duration::minutes(1);
+        left.tick(due);
+        left_store.sync(&mut left).unwrap();
+        right_store.sync(&mut right).unwrap();
+        assert_eq!(right.ringing.len(), 1);
+
+        right.on_key(KeyEvent::from(KeyCode::Char('z')), due);
+        right_store.sync(&mut right).unwrap();
+        left_store.sync(&mut left).unwrap();
+        assert!(left.ringing.is_empty(), "snoozing stops ringing everywhere");
+        assert_eq!(left.alarms.list().len(), 1);
+        assert!(left.alarms.list()[0].label.contains("Call"));
+
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -366,24 +366,8 @@ impl App {
                     })
                 })
                 .collect(),
-            alarms: self
-                .alarms
-                .list()
-                .iter()
-                .map(|alarm| SavedAlarm {
-                    time: alarm.time,
-                    zone: match alarm.zone {
-                        Zone::City(tz) => Some(tz.name().to_owned()),
-                        Zone::System(_) => None,
-                    },
-                    place: alarm.place.clone(),
-                    label: alarm.label.clone(),
-                    daily: alarm.daily,
-                    timer: alarm.timer,
-                    next: alarm.next,
-                    link: alarm.link.clone(),
-                })
-                .collect(),
+            alarms: self.alarms.list().iter().map(save_alarm).collect(),
+            ringing: self.ringing.iter().map(save_alarm).collect(),
             page: self.page.clone(),
         }
     }
@@ -443,22 +427,22 @@ impl App {
 
         self.alarms = Alarms::default();
         for saved in &state.alarms {
-            let zone = match saved.zone.as_deref().map(str::parse) {
-                Some(Ok(tz)) => Zone::City(tz),
-                _ => self.system,
-            };
-            self.alarms.insert(Alarm {
-                id: 0,
-                time: saved.time,
-                zone,
-                place: saved.place.clone(),
-                label: saved.label.clone(),
-                daily: saved.daily,
-                timer: saved.timer,
-                next: saved.next,
-                link: saved.link.clone(),
-            });
+            self.alarms.insert(restore_alarm(saved, self.system));
         }
+
+        let ringing: Vec<Alarm> = state
+            .ringing
+            .iter()
+            .map(|saved| restore_alarm(saved, self.system))
+            .collect();
+        if !at_start && self.ringing.is_empty() && !ringing.is_empty() {
+            self.bell = true;
+            if let Mode::Themes(picker) = &self.mode {
+                self.theme = picker.original;
+            }
+            self.mode = Mode::Clock;
+        }
+        self.ringing = ringing;
 
         // A page just sent beeps here once, like a pager.
         if !at_start && state.page.is_some() && state.page != self.page {
@@ -1204,6 +1188,40 @@ impl App {
             );
             self.alarms.set_link(id, alarm.link);
         }
+    }
+}
+
+fn save_alarm(alarm: &Alarm) -> SavedAlarm {
+    SavedAlarm {
+        time: alarm.time,
+        zone: match alarm.zone {
+            Zone::City(tz) => Some(tz.name().to_owned()),
+            Zone::System(_) => None,
+        },
+        place: alarm.place.clone(),
+        label: alarm.label.clone(),
+        daily: alarm.daily,
+        timer: alarm.timer,
+        next: alarm.next,
+        link: alarm.link.clone(),
+    }
+}
+
+fn restore_alarm(saved: &SavedAlarm, system: Zone) -> Alarm {
+    let zone = match saved.zone.as_deref().map(str::parse) {
+        Some(Ok(tz)) => Zone::City(tz),
+        _ => system,
+    };
+    Alarm {
+        id: 0,
+        time: saved.time,
+        zone,
+        place: saved.place.clone(),
+        label: saved.label.clone(),
+        daily: saved.daily,
+        timer: saved.timer,
+        next: saved.next,
+        link: saved.link.clone(),
     }
 }
 
